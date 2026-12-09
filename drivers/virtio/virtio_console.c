@@ -94,9 +94,9 @@ static int virtio_console_send_control_message(struct virtio_console_priv *priv,
 static int fill_control_inbuf(struct virtio_console_priv *priv)
 {
 	// The QEMU host implementation of this will drop control messages if
-	// there's no space in the guest. Preemptively try to keep the control
-	// queue well-provisioned with messages that can store either a control
-	// message or a name (from VIRTIO_CONSOLE_PORT_NAME).
+	// there's no space in the guest. Preemptively keep the control queue
+	// provisioned with buffers that can store a control message and inline
+	// port name (from VIRTIO_CONSOLE_PORT_NAME).
 	size_t count = min_t(size_t, ARRAY_SIZE(priv->control_buffers),
 			     priv->receiveq_control->num_free);
 	size_t i;
@@ -155,14 +155,18 @@ static int virtio_console_process_control_message(struct virtio_console_priv *pr
 
 	if (!control_ptr)
 		return log_msg_ret("No buffers", -EINVAL);
-	else if (len != sizeof(*control_ptr))
-		return log_msg_ret("Unexpected buffer size", -EINVAL);
 
-	control = *control_ptr;
+	if (len >= sizeof(*control_ptr))
+		control = *control_ptr;
+
 	ret = return_control_buffer(priv, control_ptr);
-
 	if (ret)
 		log_msg_ret("returning control buffer", ret);
+
+	if (len < sizeof(*control_ptr) ||
+	    (control.event != VIRTIO_CONSOLE_PORT_NAME &&
+	     len != sizeof(*control_ptr)))
+		return log_msg_ret("Unexpected buffer size", -EINVAL);
 
 	switch (control.event) {
 	case VIRTIO_CONSOLE_PORT_ADD:
@@ -182,24 +186,8 @@ static int virtio_console_process_control_message(struct virtio_console_priv *pr
 	case VIRTIO_CONSOLE_PORT_REMOVE:
 	case VIRTIO_CONSOLE_RESIZE:
 	case VIRTIO_CONSOLE_PORT_OPEN:
+	case VIRTIO_CONSOLE_PORT_NAME:
 		return 0;
-	case VIRTIO_CONSOLE_PORT_NAME: {
-		// Since this command is always followed by the name, we have to
-		// read the name to avoid interpreting it as another control
-		// command.
-		while (!virtio_console_control_messsage_pending(priv))
-			;
-		unsigned int len = 0;
-		void *buf = virtqueue_get_buf(priv->receiveq_control, &len);
-
-		if (!buf)
-			return log_msg_ret("expected port name string", -EINVAL);
-
-		ret = return_control_buffer(priv, buf);
-		if (ret)
-			return log_msg_ret("returning name buffer", ret);
-		return 0;
-	}
 	default:
 		return log_msg_ret("unexpected control message event", -EINVAL);
 	}
