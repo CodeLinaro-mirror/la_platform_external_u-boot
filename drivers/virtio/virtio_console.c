@@ -97,21 +97,22 @@ static int fill_control_inbuf(struct virtio_console_priv *priv)
 	// there's no space in the guest. Preemptively try to keep the control
 	// queue well-provisioned with messages that can store either a control
 	// message or a name (from VIRTIO_CONSOLE_PORT_NAME).
-	struct virtio_sg sgs[ARRAY_SIZE(priv->control_buffers)];
-	struct virtio_sg *sg_addrs[ARRAY_SIZE(sgs)];
-	int i;
+	size_t count = min_t(size_t, ARRAY_SIZE(priv->control_buffers),
+			     priv->receiveq_control->num_free);
+	size_t i;
 	int ret;
 
-	for (i = 0; i < ARRAY_SIZE(sgs); i++) {
-		sgs[i].addr = priv->control_buffers[i];
-		sgs[i].length = CONTROL_BUFFER_SIZE;
-		sg_addrs[i] = &sgs[i];
+	for (i = 0; i < count; i++) {
+		struct virtio_sg sg = {
+			.addr = priv->control_buffers[i],
+			.length = CONTROL_BUFFER_SIZE,
+		};
+		struct virtio_sg *sgs[1] = { &sg };
+
+		ret = virtqueue_add(priv->receiveq_control, sgs, 0, 1);
+		if (ret)
+			return log_msg_ret("virtqueue_add failed", ret);
 	}
-
-	ret = virtqueue_add(priv->receiveq_control, sg_addrs, 0, ARRAY_SIZE(sgs));
-
-	if (ret)
-		return log_msg_ret("virtqueue_add failed", ret);
 
 	virtqueue_kick(priv->receiveq_control);
 
