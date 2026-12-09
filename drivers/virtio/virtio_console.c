@@ -48,6 +48,7 @@ struct virtio_console_port_priv {
 	int port_num;
 	unsigned char char_inbuf[1] __aligned(sizeof(void *));
 	bool buffer_queued;
+	bool port_open;
 };
 
 // Private data struct for the top-level virtio-console udevice.
@@ -56,6 +57,7 @@ struct virtio_console_priv {
 	struct virtqueue *receiveq_control;
 	struct virtqueue *transmitq_control;
 	char control_buffers[CONTROL_QUEUE_SIZE][CONTROL_BUFFER_SIZE];
+	bool control_ready;
 };
 
 static int virtqueue_blocking_send(struct virtqueue *queue, void *data,
@@ -234,19 +236,46 @@ static int virtio_console_port_probe(struct udevice *dev)
 	return 0;
 }
 
-static int virtio_console_port_post_probe(struct virtio_console_port_priv *priv)
+static int virtio_console_ensure_port_open(struct virtio_console_port_priv *priv)
 {
+	struct virtio_console_priv *console_priv = priv->console_priv;
 	int ret;
 
-	// QEMU will accept output on ports at any time, but will not pass
-	// through input until it receives a VIRTIO_CONSOLE_PORT_OPEN on that
-	// port number. It doesn't seem to produce a VIRTIO_CONSOLE_DEVICE_ADD
-	// for each port it already has on startup, so here we  pre-emptively
-	// `OPEN` every port when we probe.
-	ret = virtio_console_send_control_message(priv->console_priv, priv->port_num,
-						  VIRTIO_CONSOLE_PORT_OPEN, 1);
+	if (!console_priv->receiveq_control || !console_priv->transmitq_control)
+		return 0;
 
-	return log_msg_ret("failed to send port open message", ret);
+	if (!console_priv->control_ready) {
+		// Control queue initialization runs lazily on first I/O so
+		// virtio_uclass_child_post_probe() has already set DRIVER_OK.
+		ret = fill_control_inbuf(console_priv);
+		if (ret)
+			return log_ret(ret);
+
+		ret = virtio_console_send_control_message(console_priv, 0,
+							  VIRTIO_CONSOLE_DEVICE_READY, 1);
+		if (ret)
+			return log_msg_ret("Failed to send ready message", ret);
+
+		console_priv->control_ready = true;
+	}
+
+	ret = virtio_console_exhaust_control_queue(console_priv);
+	if (ret)
+		return log_msg_ret("Failed to handle control message", ret);
+
+	if (!priv->port_open) {
+		// QEMU will accept output on ports at any time, but will not pass
+		// through input until it receives a VIRTIO_CONSOLE_PORT_OPEN on that
+		// port number.
+		ret = virtio_console_send_control_message(console_priv, priv->port_num,
+							  VIRTIO_CONSOLE_PORT_OPEN, 1);
+		if (ret)
+			return log_msg_ret("Failed to send port open message", ret);
+
+		priv->port_open = true;
+	}
+
+	return 0;
 }
 
 static int virtio_console_serial_setbrg(struct udevice *dev, int baudrate)
@@ -267,7 +296,7 @@ static int virtio_console_port_serial_getc(struct udevice *dev)
 	struct virtio_console_port_priv *priv = dev_get_priv(dev);
 	unsigned int len = 0;
 	unsigned char *in;
-	int ret = virtio_console_exhaust_control_queue(priv->console_priv);
+	int ret = virtio_console_ensure_port_open(priv);
 
 	if (ret)
 		return ret;
@@ -296,7 +325,7 @@ static int virtio_console_port_serial_getc(struct udevice *dev)
 static int virtio_console_port_serial_putc(struct udevice *dev, const char ch)
 {
 	struct virtio_console_port_priv *priv = dev_get_priv(dev);
-	int ret = virtio_console_exhaust_control_queue(priv->console_priv);
+	int ret = virtio_console_ensure_port_open(priv);
 
 	if (ret)
 		return ret;
@@ -307,7 +336,7 @@ static int virtio_console_port_serial_putc(struct udevice *dev, const char ch)
 static ssize_t virtio_console_port_serial_puts(struct udevice *dev, const char *s, size_t len)
 {
 	struct virtio_console_port_priv *priv = dev_get_priv(dev);
-	int ret = virtio_console_exhaust_control_queue(priv->console_priv);
+	int ret = virtio_console_ensure_port_open(priv);
 
 	if (ret)
 		return ret;
@@ -369,9 +398,10 @@ static int virtio_console_create_port(struct udevice *dev,
 		.transmitq = queues[(port_num * 2) + 3],
 		.port_num = port_num,
 		.buffer_queued = false,
+		.port_open = false,
 	};
 
-	return log_ret(virtio_console_port_post_probe(priv));
+	return 0;
 }
 
 static int virtio_console_probe(struct udevice *dev)
@@ -403,7 +433,9 @@ static int virtio_console_probe(struct udevice *dev)
 		.transmitq = virtqueues[1],
 		.port_num = 0,
 		.buffer_queued = false,
+		.port_open = false,
 	};
+	priv->control_ready = false;
 
 	if (is_multiport == 0) {
 		priv->receiveq_control = NULL;
@@ -413,22 +445,6 @@ static int virtio_console_probe(struct udevice *dev)
 
 	priv->receiveq_control = virtqueues[2];
 	priv->transmitq_control = virtqueues[3];
-
-	ret = fill_control_inbuf(priv);
-	if (ret)
-		return log_ret(ret);
-
-	ret = virtio_console_send_control_message(priv, 0, VIRTIO_CONSOLE_DEVICE_READY, 1);
-	if (ret)
-		return log_msg_ret("Failed to send ready message", ret);
-
-	ret = virtio_console_exhaust_control_queue(priv);
-	if (ret)
-		return log_msg_ret("Failed to handle control message", ret);
-
-	ret = virtio_console_send_control_message(priv, 0, VIRTIO_CONSOLE_PORT_OPEN, 1);
-	if (ret)
-		return log_msg_ret("Failed to send port open message", ret);
 
 	for (int i = 1; i < max_ports; i++) {
 		ret = virtio_console_create_port(dev, virtqueues, i);
