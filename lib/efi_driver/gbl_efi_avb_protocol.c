@@ -197,6 +197,33 @@ static efi_status_t EFIAPI factory_data_reset(struct gbl_efi_avb_protocol *this)
 	return EFI_EXIT(EFI_SUCCESS);
 }
 
+static efi_status_t EFIAPI request_user_confirmation(
+	struct gbl_efi_avb_protocol *this, u32 type, u32 *result)
+{
+	EFI_ENTRY("%p, %u, %p", this, type, result);
+	if (this != &gbl_efi_avb_proto || result == NULL)
+		return EFI_EXIT(EFI_INVALID_PARAMETER);
+
+	switch (type) {
+	case GBL_EFI_AVB_CONFIRMATION_TYPE_LOCK:
+	case GBL_EFI_AVB_CONFIRMATION_TYPE_UNLOCK:
+		/*
+		 * Cuttlefish has no interactive confirmation UI, so always
+		 * confirm regular device lock and unlock requests.
+		 */
+		log_info("GBL AVB user confirmation (%s): auto-confirmed\n",
+			 type == GBL_EFI_AVB_CONFIRMATION_TYPE_LOCK ? "lock" :
+								      "unlock");
+		*result = GBL_EFI_AVB_CONFIRMATION_RESULT_CONFIRMED;
+		return EFI_EXIT(EFI_SUCCESS);
+	case GBL_EFI_AVB_CONFIRMATION_TYPE_LOCK_CRITICAL:
+	case GBL_EFI_AVB_CONFIRMATION_TYPE_UNLOCK_CRITICAL:
+		return EFI_EXIT(EFI_UNSUPPORTED);
+	default:
+		return EFI_EXIT(EFI_INVALID_PARAMETER);
+	}
+}
+
 static struct gbl_efi_avb_protocol gbl_efi_avb_proto = {
 	.revision = GBL_EFI_AVB_PROTOCOL_REVISION,
 	.read_partition_attributes = read_partition_attributes,
@@ -209,6 +236,7 @@ static struct gbl_efi_avb_protocol gbl_efi_avb_proto = {
 	.handle_verification_result = handle_verification_result,
 	.write_lock_state = write_lock_state,
 	.factory_data_reset = factory_data_reset,
+	.request_user_confirmation = request_user_confirmation,
 };
 
 efi_status_t gbl_efi_avb_register(void)

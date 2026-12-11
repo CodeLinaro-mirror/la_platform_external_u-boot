@@ -8,7 +8,7 @@
 #include <efi.h>
 #include <efi_api.h>
 
-#define GBL_EFI_AVB_PROTOCOL_REVISION 0x00010000
+#define GBL_EFI_AVB_PROTOCOL_REVISION 0x00010001
 
 typedef u64 gbl_efi_avb_partition_flags;
 #define GBL_EFI_AVB_PARTITION_FLAG_VERIFY (1ULL << 0)
@@ -74,6 +74,18 @@ enum gbl_efi_avb_lock_state {
 	GBL_EFI_AVB_LOCK_STATE_LOCKED,
 };
 
+enum gbl_efi_avb_confirmation_type {
+	GBL_EFI_AVB_CONFIRMATION_TYPE_LOCK = 0,
+	GBL_EFI_AVB_CONFIRMATION_TYPE_UNLOCK,
+	GBL_EFI_AVB_CONFIRMATION_TYPE_LOCK_CRITICAL,
+	GBL_EFI_AVB_CONFIRMATION_TYPE_UNLOCK_CRITICAL,
+};
+
+enum gbl_efi_avb_confirmation_result {
+	GBL_EFI_AVB_CONFIRMATION_RESULT_DECLINED = 0,
+	GBL_EFI_AVB_CONFIRMATION_RESULT_CONFIRMED,
+};
+
 extern const efi_guid_t gbl_efi_avb_guid;
 
 struct gbl_efi_avb_protocol {
@@ -129,6 +141,12 @@ struct gbl_efi_avb_protocol {
 
 	efi_status_t(EFIAPI *factory_data_reset)(
 		/* in */ struct gbl_efi_avb_protocol *self);
+
+	/* Added in revision 1.1. */
+	efi_status_t(EFIAPI *request_user_confirmation)(
+		/* in */ struct gbl_efi_avb_protocol *self,
+		/* in */ u32 type, /* enum gbl_efi_avb_confirmation_type */
+		/* out */ u32 *result); /* enum gbl_efi_avb_confirmation_result */
 };
 
 efi_status_t gbl_efi_avb_register(void);
